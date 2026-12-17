@@ -7,6 +7,13 @@ function makeCredential() {
   let useExtensionUcm = $("#useExtensionUcm").val();
   let useExtensionCredProps = $("#useExtensionCredProps").val();
   let excludeCredentials = $("#excludeCredentials").val();
+  let ecCurves = getSelectedEcCurves();
+  let credProtect = $("#credProtect").val();
+  let minPinLength = $("#minPinLength").val();
+  let largeBlob = $("#largeBlob").val();
+  let attestation = $("#attestation").val();
+  let hints = $("#hints").val();
+  let attestationFormats = getSelectedAttFormats();
 
   postWebAuthN("getMakeCredentialsChallenge", {
     name,
@@ -17,6 +24,13 @@ function makeCredential() {
     useExtensionUcm,
     useExtensionCredProps,
     excludeCredentials,
+    ecCurves,
+    credProtect,
+    minPinLength,
+    largeBlob,
+    attestation,
+    hints,
+    attestationFormats,
   })
     .then((publicKey) => {
       // Receive 'credentials create' options

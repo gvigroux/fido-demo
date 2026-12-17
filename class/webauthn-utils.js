@@ -7,6 +7,80 @@ const config = require("../config.json");
 const { Certificate } = require("@fidm/x509");
 
 /**
+ * Supported EC curves (WebAuthn ES256/ES384/ES512).
+ * coseCrv: COSE "crv" value, alg: COSE "alg" value, hash: signature digest,
+ * coordLen: bytes per coordinate, spkiPrefix: DER header turning a raw
+ * uncompressed point (0x04||x||y) into a SubjectPublicKeyInfo.
+ */
+const EC_CURVES = {
+  "P-256": {
+    coseCrv: 1,
+    alg: -7,
+    hash: "SHA256",
+    coordLen: 32,
+    spkiPrefix: "3059301306072a8648ce3d020106082a8648ce3d030107034200",
+  },
+  "P-384": {
+    coseCrv: 2,
+    alg: -35,
+    hash: "SHA384",
+    coordLen: 48,
+    spkiPrefix: "3076301006072a8648ce3d020106052b81040022036200",
+  },
+  "P-521": {
+    coseCrv: 3,
+    alg: -36,
+    hash: "SHA512",
+    coordLen: 66,
+    spkiPrefix: "30819b301006072a8648ce3d020106052b8104002303818600",
+  },
+};
+
+// Curves accepted by the server, configured in config.json ("ecCurves")
+const allowedCurves = config.ecCurves || ["P-256", "P-384", "P-521"];
+for (const name of allowedCurves)
+  if (!EC_CURVES[name])
+    throw new Error(`Unknown EC curve in config.json: ${name}`);
+
+// Attestation formats this server can verify (see verifyAuthenticatorAttestationResponse)
+const SUPPORTED_ATTESTATION_FORMATS = ["fido-u2f", "packed"];
+
+// WebAuthn credentialProtectionPolicy values (CTAP 2.1 credProtect)
+const CRED_PROTECT_POLICIES = [
+  "userVerificationOptional",
+  "userVerificationOptionalWithCredentialIDList",
+  "userVerificationRequired",
+];
+
+// WebAuthn L3 hints
+const HINTS = ["security-key", "client-device", "hybrid"];
+
+/**
+ * Returns the attestation formats to advertise: requested formats restricted to
+ * those supported by the server. Empty array means "do not send attestationFormats".
+ * @param  {Array} requested - format names from the client (optional)
+ * @return {Array}
+ */
+let selectAttestationFormats = (requested) => {
+  if (!Array.isArray(requested)) return [];
+  return requested.filter((f) => SUPPORTED_ATTESTATION_FORMATS.includes(f));
+};
+
+/**
+ * Returns the EC curves to offer for a registration: the curves requested by the
+ * client, restricted to those enabled in config.json. Falls back to all enabled
+ * curves when the request is empty or contains no enabled curve.
+ * @param  {Array} requested - curve names from the client (optional)
+ * @return {Array}           - curve names
+ */
+let selectEcCurves = (requested) => {
+  const list = Array.isArray(requested)
+    ? requested.filter((c) => allowedCurves.includes(c))
+    : [];
+  return list.length > 0 ? list : [...allowedCurves];
+};
+
+/**
  * U2F Presence constant
  */
 let U2F_USER_PRESENTED = 0x01;
@@ -16,13 +90,47 @@ let U2F_USER_PRESENTED = 0x01;
  * @param  {Buffer} signature
  * @param  {Buffer} data
  * @param  {String} publicKey - PEM encoded public key
+ * @param  {String} hash      - digest algorithm (SHA256, SHA384, SHA512)
  * @return {Boolean}
  */
-let verifySignature = (signature, data, publicKey) => {
-  return crypto
-    .createVerify("SHA256")
-    .update(data)
-    .verify(publicKey, signature);
+let verifySignature = (signature, data, publicKey, hash = "SHA256") => {
+  return crypto.createVerify(hash).update(data).verify(publicKey, signature);
+};
+
+/**
+ * Returns the curve name (e.g. "P-384") of a COSE-encoded EC public key
+ * @param  {Buffer} COSEPublicKey
+ * @return {String|undefined}
+ */
+let curveNameFromCose = (COSEPublicKey) => {
+  const coseStruct = cbor.decodeAllSync(COSEPublicKey)[0];
+  const crv = coseStruct.get(-1);
+  return Object.keys(EC_CURVES).find((name) => EC_CURVES[name].coseCrv === crv);
+};
+
+/**
+ * Returns the curve entry matching a raw uncompressed point (0x04||x||y)
+ * @param  {Buffer} rawKey
+ * @return {Object} EC_CURVES entry (with name)
+ */
+let curveFromRawKey = (rawKey) => {
+  for (const name of Object.keys(EC_CURVES)) {
+    const curve = EC_CURVES[name];
+    if (rawKey.length === 1 + 2 * curve.coordLen && rawKey[0] === 0x04)
+      return { name, ...curve };
+  }
+  throw new Error("Unsupported EC public key");
+};
+
+/**
+ * Returns the digest algorithm for a COSE alg identifier (used by packed attestation)
+ * @param  {Number} alg - COSE alg
+ * @return {String}
+ */
+let hashForCoseAlg = (alg) => {
+  const curve = Object.values(EC_CURVES).find((c) => c.alg === alg);
+  if (curve) return curve.hash;
+  return "SHA256"; // RS256 and anything else
 };
 
 /**
@@ -43,9 +151,8 @@ let randomBase64URLBuffer = (len) => {
  * @param  {String} userId             - user's base64url encoded id
  * @return {MakePublicKeyCredentialOptions} - server encoded make credentials request
  */
-let authenticatorMakeCredential = (userId, username, displayName, body) => {
-  let rpId = "fido.demo.gemalto.com";
-  if (config.origin.indexOf("localhost") >= 0) rpId = "localhost";
+let authenticatorMakeCredential = (userId, username, displayName, body, origin) => {
+  const rpId = new URL(origin).hostname;
 
   userVerification = body.userVerification ?? "preferred";
   discoverableCredential = body.discoverableCredential;
@@ -58,9 +165,20 @@ let authenticatorMakeCredential = (userId, username, displayName, body) => {
   let extensions = {};
   if (body.useExtensionUcm == "yes") extensions["uvm"] = true;
   if (body.useExtensionCredProps == "yes") extensions["credProps"] = true;
+  // CTAP 2.1 credProtect (WebAuthn credentialProtectionPolicy)
+  if (CRED_PROTECT_POLICIES.includes(body.credProtect))
+    extensions["credentialProtectionPolicy"] = body.credProtect;
+  // CTAP 2.1 minPinLength
+  if (body.minPinLength === "yes") extensions["minPinLength"] = true;
+  // WebAuthn L2/L3 largeBlob (registration support only)
+  if (["preferred", "required"].includes(body.largeBlob))
+    extensions["largeBlob"] = { support: body.largeBlob };
+
+  // Attestation conveyance: "direct" or "enterprise" (CTAP 2.1 enterpriseAttestation)
+  const attestation = body.attestation === "enterprise" ? "enterprise" : "direct";
 
   let json = {
-    attestation: "direct",
+    attestation: attestation,
     authenticatorSelection: {
       requireResidentKey: requireResidentKey,
       residentKey: discoverableCredential,
@@ -69,10 +187,10 @@ let authenticatorMakeCredential = (userId, username, displayName, body) => {
     extensions: extensions,
     challenge: randomBase64URLBuffer(32),
     pubKeyCredParams: [
-      {
+      ...selectEcCurves(body.ecCurves).map((name) => ({
         type: "public-key",
-        alg: -7, // "ES256" as registered in the IANA COSE Algorithms registry
-      },
+        alg: EC_CURVES[name].alg, // -7 ES256, -35 ES384, -36 ES512
+      })),
       {
         type: "public-key",
         alg: -257, // Value registered by this specification for "RS256"
@@ -103,6 +221,13 @@ let authenticatorMakeCredential = (userId, username, displayName, body) => {
     }));
   }
 
+  // WebAuthn L3 hints (client UI guidance)
+  if (HINTS.includes(body.hints)) json.hints = [body.hints];
+
+  // WebAuthn L3 attestationFormats: only formats the server can verify
+  const formats = selectAttestationFormats(body.attestationFormats);
+  if (formats.length > 0) json.attestationFormats = formats;
+
   return json;
 };
 
@@ -111,11 +236,10 @@ let authenticatorMakeCredential = (userId, username, displayName, body) => {
  * @param  {Array} authenticators              - list of registered authenticators
  * @return {PublicKeyCredentialRequestOptions} - server encoded get assertion request
  */
-let authenticatorGetAssertion = (body, authenticators) => {
+let authenticatorGetAssertion = (body, authenticators, origin) => {
   userVerification = body.userVerification ?? "preferred";
 
-  let rpId = "fido.demo.gemalto.com";
-  if (config.origin.indexOf("localhost") >= 0) rpId = "localhost";
+  const rpId = new URL(origin).hostname;
 
   let json = {
     challenge: randomBase64URLBuffer(32),
@@ -184,26 +308,25 @@ let ASN1toPEM = (pkBuffer) => {
     throw new Error("ASN1toPEM: pkBuffer must be Buffer.");
 
   let type;
-  if (pkBuffer.length == 65 && pkBuffer[0] == 0x04) {
+  const isRawEcKey =
+    pkBuffer[0] == 0x04 &&
+    Object.values(EC_CURVES).some(
+      (c) => pkBuffer.length === 1 + 2 * c.coordLen
+    );
+  if (isRawEcKey) {
     /*
-            If needed, we encode rawpublic key to ASN structure, adding metadata:
+            Raw uncompressed EC point -> SubjectPublicKeyInfo:
             SEQUENCE {
               SEQUENCE {
                  OBJECTIDENTIFIER 1.2.840.10045.2.1 (ecPublicKey)
-                 OBJECTIDENTIFIER 1.2.840.10045.3.1.7 (P-256)
+                 OBJECTIDENTIFIER curve (P-256 / P-384 / P-521)
               }
               BITSTRING <raw public key>
             }
-            Luckily, to do that, we just need to prefix it with constant 26 bytes (metadata is constant).
+            The header is constant per curve (see EC_CURVES.spkiPrefix).
         */
-
-    pkBuffer = Buffer.concat([
-      new Buffer.from(
-        "3059301306072a8648ce3d020106082a8648ce3d030107034200",
-        "hex"
-      ),
-      pkBuffer,
-    ]);
+    const curve = curveFromRawKey(pkBuffer);
+    pkBuffer = Buffer.concat([Buffer.from(curve.spkiPrefix, "hex"), pkBuffer]);
 
     type = "PUBLIC KEY";
   } else {
@@ -272,7 +395,10 @@ let parseMakeCredAuthData = (buffer) => {
   };
 };
 
-let verifyAuthenticatorAttestationResponse = (webAuthnResponse) => {
+let verifyAuthenticatorAttestationResponse = (
+  webAuthnResponse,
+  acceptedCurves = allowedCurves
+) => {
   console.log("verifyAuthenticatorAttestationResponse");
 
   //webAuthResponse.clientExtensionResults
@@ -297,6 +423,13 @@ let verifyAuthenticatorAttestationResponse = (webAuthnResponse) => {
     log: "",
     attestationObject: attestationObject,
   };
+
+  // Reject credentials whose EC curve is not enabled in config.json
+  const curveName = curveNameFromCose(attestationObject.authData.COSEPublicKey);
+  if (!acceptedCurves.includes(curveName)) {
+    response.message = "Unsupported key curve [" + curveName + "]";
+    return response;
+  }
 
   if (attestationObject.fmt === "fido-u2f")
     response = u2fAttestation(attestationObject, clientDataHash);
@@ -348,6 +481,9 @@ let verifyAuthenticatorAttestationResponse = (webAuthnResponse) => {
     response.message =
       "Unsupported attestation [" + attestationObject.fmt + "]";
   }
+
+  if (response.verified == true)
+    response.info = buildRegistrationInfo(webAuthnResponse, attestationObject);
 
   // Format attestationObject for logs
   if (response.verified == true) {
@@ -518,7 +654,14 @@ let packedAttestation = (attestationObject, clientDataHash, authDataBuffer) => {
     signature: base64url.encode(signature),
   };
 
-  if (!verifySignature(signature, signatureBase, PEMCertificate)) {
+  if (
+    !verifySignature(
+      signature,
+      signatureBase,
+      PEMCertificate,
+      hashForCoseAlg(attestationObject.attStmt.alg)
+    )
+  ) {
     console.log("invalid Signature");
     return {
       verified: false,
@@ -678,6 +821,92 @@ let findAuthr = (credID, authenticators) => {
 };
 
 /**
+ * Converts decoded CBOR/Buffer values into plain JSON-safe values.
+ * Maps become objects, Buffers become base64 strings.
+ */
+let toJsonSafe = (value) => {
+  if (value instanceof Map)
+    return Object.fromEntries(
+      [...value].map(([k, v]) => [String(k), toJsonSafe(v)])
+    );
+  if (Buffer.isBuffer(value)) return value.toString("base64");
+  if (Array.isArray(value)) return value.map(toJsonSafe);
+  if (value && typeof value === "object")
+    return Object.fromEntries(
+      Object.entries(value).map(([k, v]) => [k, toJsonSafe(v)])
+    );
+  return value;
+};
+
+/**
+ * Decodes the authenticator extension outputs stored in authenticatorData
+ * (present when the ED flag is set). Returns null if absent or unreadable.
+ * @param  {Buffer} buffer - CBOR bytes starting at the extensions map
+ * @return {Object|null}
+ */
+let decodeAuthrExtensions = (buffer) => {
+  try {
+    const values = cbor.decodeAllSync(buffer);
+    return values.length > 0 ? toJsonSafe(values[values.length - 1]) : null;
+  } catch (e) {
+    return null;
+  }
+};
+
+/**
+ * Human-readable authenticatorData flags.
+ * @param  {Number} flags
+ * @return {Object}
+ */
+let describeFlags = (flags) => ({
+  UP: !!(flags & 0x01), // user present
+  UV: !!(flags & 0x04), // user verified
+  BE: !!(flags & 0x08), // backup eligible (WebAuthn L3)
+  BS: !!(flags & 0x10), // backup state (WebAuthn L3)
+  AT: !!(flags & 0x40), // attested credential data included
+  ED: !!(flags & 0x80), // extension data included
+});
+
+/**
+ * Builds the registration information shown in the UI and stored with the credential:
+ * client extension results, authenticator extension outputs (credProtect, minPinLength,
+ * largeBlob, ...), flags and key curve.
+ */
+let buildRegistrationInfo = (webAuthnResponse, attestationObject) => {
+  const authData = attestationObject.authData;
+  // COSEPublicKey holds the COSE key followed by the extension map when ED is set
+  const authrExtensions = describeFlags(authData.flags).ED
+    ? decodeAuthrExtensions(authData.COSEPublicKey)
+    : null;
+  return {
+    attestationFormat: attestationObject.fmt,
+    curve: curveNameFromCose(authData.COSEPublicKey),
+    flags: describeFlags(authData.flags),
+    clientExtensionResults: toJsonSafe(
+      webAuthnResponse.clientExtensionResults || {}
+    ),
+    authenticatorExtensions: authrExtensions,
+  };
+};
+
+/**
+ * Builds the authentication information (shown after login): client extension
+ * results and authenticator extension outputs from authenticatorData.
+ */
+let buildAssertionInfo = (webAuthnResponse, authenticatorData) => {
+  const flags = authenticatorData[32];
+  const authrExtensions =
+    flags & 0x80 ? decodeAuthrExtensions(authenticatorData.slice(37)) : null;
+  return {
+    flags: describeFlags(flags),
+    clientExtensionResults: toJsonSafe(
+      webAuthnResponse.clientExtensionResults || {}
+    ),
+    authenticatorExtensions: authrExtensions,
+  };
+};
+
+/**
  * Parses AuthenticatorData from GetAssertion response
  * @param  {Buffer} buffer - Auth data buffer
  * @return {Object}        - parsed authenticatorData struct
@@ -717,7 +946,9 @@ let verifyAuthenticatorAssertionResponse = (
   if (!(authrDataStruct.flags & U2F_USER_PRESENTED))
     throw new Error("User was NOT presented durring authentication!");
 
-  let publicKey = ASN1toPEM(base64url.toBuffer(authr.publicKey));
+  let rawPublicKey = base64url.toBuffer(authr.publicKey);
+  let curve = curveFromRawKey(rawPublicKey);
+  let publicKey = ASN1toPEM(rawPublicKey);
   let signature = base64url.toBuffer(webAuthnResponse.response.signature);
   let signatureBase = Buffer.concat([
     authrDataStruct.rpIdHash,
@@ -726,19 +957,31 @@ let verifyAuthenticatorAssertionResponse = (
     clientDataHash,
   ]);
 
-  response.verified = verifySignature(signature, signatureBase, publicKey);
+  response.verified = verifySignature(
+    signature,
+    signatureBase,
+    publicKey,
+    curve.hash
+  );
   if (!response.verified) response.message = "Invalid Signature";
 
   if (response.verified) {
     if (response.counter <= authr.counter)
       throw new Error("Authr counter did not increase!");
     authr.counter = authrDataStruct.counter;
+    response.info = buildAssertionInfo(webAuthnResponse, authenticatorData);
   }
 
   return response;
 };
 
 module.exports = {
+  selectEcCurves,
+  selectAttestationFormats,
+  buildRegistrationInfo,
+  SUPPORTED_ATTESTATION_FORMATS,
+  CRED_PROTECT_POLICIES,
+  HINTS,
   randomBase64URLBuffer,
   authenticatorMakeCredential,
   authenticatorGetAssertion,

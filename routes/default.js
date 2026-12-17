@@ -129,7 +129,8 @@ router.get('/main', (request, response) => {
 
     user = request.session.user;
     authenticators = database.getCredentials(user.id);
-    response.render('main', {name : user.displayName, authenticators: authenticators, log: logs[1], logType: logs[0]});
+    const lastLogin = request.session.authenticate ? request.session.authenticate.info : undefined;
+    response.render('main', {name : user.displayName, authenticators: authenticators, lastLogin: lastLogin, log: logs[1], logType: logs[0]});
 })
 
 //Logs user out

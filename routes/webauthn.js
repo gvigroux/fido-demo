@@ -6,6 +6,13 @@ const User = require("../class/user");
 const router = express.Router();
 const database = require("../class/database");
 
+// Returns the expected origin based on the incoming request's protocol
+function expectedOrigin(req) {
+  return req.protocol === "https"
+    ? config.httpsOrigin
+    : config.httpOrigin;
+}
+
 // ****************************************************************
 // Create a user and add a new token
 
@@ -42,9 +49,11 @@ router.post("/getMakeCredentialsChallenge", (request, response) => {
     user.id,
     user.name,
     user.displayName,
-    request.body
+    request.body,
+    expectedOrigin(request)
   );
   request.session.challenge = challengeMakeCred.challenge;
+  request.session.register.ecCurves = utils.selectEcCurves(request.body.ecCurves);
   request.session.register.credentials_create_parameters = challengeMakeCred;
   response.json(challengeMakeCred);
 });
@@ -74,19 +83,34 @@ router.post("/verifyAttestation", (request, response) => {
     return response.json({ message: "Challenges don't match!" });
 
   // ...and origin
-  if (clientData.origin !== config.origin)
+  if (clientData.origin !== expectedOrigin(request))
     return response.json({
       message: "Origins don't match with: " + clientData.origin,
     });
 
-  let result = utils.verifyAuthenticatorAttestationResponse(request.body);
+  let result = utils.verifyAuthenticatorAttestationResponse(
+    request.body,
+    request.session.register.ecCurves
+  );
 
   request.session.register.signatureDetails = result.signatureLog;
 
   if (result.verified) {
     let user = request.session.user;
     User.saveToDatabase(user);
-    database.createCredential(user, result.authrInfo);
+    // Store what was requested and what the authenticator returned, shown after login
+    const sent = request.session.register.credentials_create_parameters || {};
+    const info = {
+      ...result.info,
+      requested: {
+        attestation: sent.attestation,
+        hints: sent.hints,
+        attestationFormats: sent.attestationFormats,
+        extensions: sent.extensions,
+        algorithms: (sent.pubKeyCredParams || []).map((p) => p.alg),
+      },
+    };
+    database.createCredential(user, { ...result.authrInfo, info: info });
     request.session.loggedIn = true;
     request.session.register.credentials_create_response = request.body;
     request.session.register.parsedClientData = clientData;
@@ -145,7 +169,7 @@ router.post("/getPublicKeyCredentialRequestOptions", (request, response) => {
     }
   }
 
-  let assertion = utils.authenticatorGetAssertion(request.body, authenticators);
+  let assertion = utils.authenticatorGetAssertion(request.body, authenticators, expectedOrigin(request));
   request.session.authenticate.assertion = assertion;
   return response.json({
     user: user,
@@ -179,7 +203,7 @@ router.post("/verifyAuthenticatorAssertionResponse", (request, response) => {
     return response.json({ message: "Challenges don't match!" });
 
   // ...and origin
-  if (clientData.origin !== config.origin)
+  if (clientData.origin !== expectedOrigin(request))
     return response.json({
       message: "Origins don't match with: " + clientData.origin,
     });
@@ -194,6 +218,11 @@ router.post("/verifyAuthenticatorAssertionResponse", (request, response) => {
     request.session.loggedIn = true;
     request.session.authenticate.clientData = clientData;
     request.session.authenticate.assertion_response = request.body.response;
+    request.session.authenticate.info = {
+      credId: request.body.id,
+      user: request.session.user ? request.session.user.name : undefined,
+      ...result.info,
+    };
     return response.json({});
     //return response.json({"clientData": clientData , "assertion": request.session.authenticate.assertion , "assertion_response" : request.body.response })
   }

@@ -175,6 +175,7 @@ function createCredential(user, data) {
       active: true,
       fmt: data.fmt,
       publicKey: data.publicKey,
+      info: data.info,
     })
     .write();
   return data;

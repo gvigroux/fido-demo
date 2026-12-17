@@ -61,6 +61,13 @@ html
             $('#useExtensionCredProps').val(getCookie('ec', 'no'));
             $('#allowCredentials').val(getCookie('ca', 'yes'));
             $('#excludeCredentials').val(getCookie('ce', 'yes'));
+            setEcCurveBoxes(getCookie('ecc', '#{ecCurves.join(",")}'));
+            $('#credProtect').val(getCookie('cp', 'none'));
+            $('#minPinLength').val(getCookie('mp', 'no'));
+            $('#largeBlob').val(getCookie('lb', 'no'));
+            $('#attestation').val(getCookie('at', 'direct'));
+            $('#hints').val(getCookie('ht', 'none'));
+            setAttFormatBoxes(getCookie('af', 'fido-u2f,packed'));
             updateLoginVisibility();
         });
 
@@ -98,6 +105,13 @@ html
                 setCookie('ec' ,$('#useExtensionCredProps').val(),360);
                 setCookie('ca',$('#allowCredentials').val(),360);
                 setCookie('ce',$('#excludeCredentials').val(),360);
+                setCookie('ecc', getSelectedEcCurves().join(','), 360);
+                setCookie('cp', $('#credProtect').val(), 360);
+                setCookie('mp', $('#minPinLength').val(), 360);
+                setCookie('lb', $('#largeBlob').val(), 360);
+                setCookie('at', $('#attestation').val(), 360);
+                setCookie('ht', $('#hints').val(), 360);
+                setCookie('af', getSelectedAttFormats().join(','), 360);
                 
                 updateLoginVisibility();
             })
@@ -106,6 +120,30 @@ html
               $('.navbar-collapse').collapse('hide');
             });
 
+        }
+
+        // EC curves offered at registration (checkboxes in the options modal)
+        function getSelectedEcCurves() {
+            return $('.ec-curve:checked').map(function() { return $(this).val(); }).get();
+        }
+
+        // Attestation formats offered at registration (checkboxes in the options modal)
+        function getSelectedAttFormats() {
+            return $('.att-format:checked').map(function() { return $(this).val(); }).get();
+        }
+
+        function setAttFormatBoxes(csv) {
+            var selected = csv ? csv.split(',') : [];
+            $('.att-format').each(function() {
+                $(this).prop('checked', selected.indexOf($(this).val()) >= 0);
+            });
+        }
+
+        function setEcCurveBoxes(csv) {
+            var selected = csv ? csv.split(',') : [];
+            $('.ec-curve').each(function() {
+                $(this).prop('checked', selected.indexOf($(this).val()) >= 0);
+            });
         }
 
         // Build POST parameters for 'fetch'
@@ -263,6 +301,13 @@ html
 
 
                 fieldset(class="mb-4")
+                  legend(class="h6") Key curves (EC)
+                  each curve in ecCurves
+                    div(class="form-check")
+                      input(class="form-check-input ec-curve" type="checkbox" id="ec-curve-" + curve value=curve checked)
+                      label(class="form-check-label" for="ec-curve-" + curve) #{curve}
+
+                fieldset(class="mb-4")
                   legend(class="h6") Security
                   div(class="row")
                     label(class="fs-6 col-7 col-form-label") User verification
@@ -302,6 +347,53 @@ html
                         option(value="yes") yes
                         option(value="no", selected) no
 
+
+                fieldset(class="mb-4")
+                  legend(class="h6") FIDO2 advanced (CTAP 2.1 / WebAuthn L3)
+                  div(class="row")
+                    label(class="fs-6 col-7 col-form-label" data-bs-toggle="tooltip", data-bs-placement="top", title="credProtect: credential protection policy (CTAP 2.1)") Credential protection (credProtect)
+                    div(class="col-5")
+                      select(class="form-select" name="credProtect", id="credProtect")
+                        option(value="none", selected) none
+                        option(value="userVerificationOptional") UV optional
+                        option(value="userVerificationOptionalWithCredentialIDList") UV optional with cred ID list
+                        option(value="userVerificationRequired") UV required
+                  div(class="row")
+                    label(class="fs-6 col-7 col-form-label" data-bs-toggle="tooltip", data-bs-placement="top", title="minPinLength extension (CTAP 2.1)") Get min PIN length (minPinLength)
+                    div(class="col-5")
+                      select(class="form-select" name="minPinLength", id="minPinLength")
+                        option(value="no", selected) no
+                        option(value="yes") yes
+                  div(class="row")
+                    label(class="fs-6 col-7 col-form-label" data-bs-toggle="tooltip", data-bs-placement="top", title="largeBlob extension: request support for small data storage") Large blob (largeBlob)
+                    div(class="col-5")
+                      select(class="form-select" name="largeBlob", id="largeBlob")
+                        option(value="no", selected) no
+                        option(value="preferred") preferred
+                        option(value="required") required
+                  div(class="row")
+                    label(class="fs-6 col-7 col-form-label" data-bs-toggle="tooltip", data-bs-placement="top", title="enterprise: requests enterprise attestation (CTAP 2.1 enterpriseAttestation)") Attestation conveyance
+                    div(class="col-5")
+                      select(class="form-select" name="attestation", id="attestation")
+                        option(value="direct", selected) direct
+                        option(value="enterprise") enterprise
+                  div(class="row")
+                    label(class="fs-6 col-7 col-form-label" data-bs-toggle="tooltip", data-bs-placement="top", title="WebAuthn L3 hints: UI guidance for the user") Hints
+                    div(class="col-5")
+                      select(class="form-select" name="hints", id="hints")
+                        option(value="none", selected) none
+                        option(value="security-key") security-key
+                        option(value="client-device") client-device
+                        option(value="hybrid") hybrid
+                  div(class="row")
+                    label(class="fs-6 col-7 col-form-label" title="WebAuthn L3 attestationFormats: formats accepted by the server") Attestation formats
+                    div(class="col-5")
+                      div(class="form-check")
+                        input(class="form-check-input att-format" type="checkbox" id="att-format-fido-u2f" value="fido-u2f" checked)
+                        label(class="form-check-label" for="att-format-fido-u2f") fido-u2f
+                      div(class="form-check")
+                        input(class="form-check-input att-format" type="checkbox" id="att-format-packed" value="packed" checked)
+                        label(class="form-check-label" for="att-format-packed") packed
 
           div(class="modal-footer")
             button(type="button", class="btn btn-primary", data-bs-dismiss="modal") Close

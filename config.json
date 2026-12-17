@@ -1,5 +1,11 @@
 {
-    "port": 3000,
-    "_origin": "https://fido.demo.gemalto.com",
-    "origin": "http://localhost:3000"
+  "httpPort": 3000,
+  "httpsPort": 443,
+  "httpOrigin": "http://localhost:3000",
+  "httpsOrigin": "https://localhost",
+  "ecCurves": ["P-256", "P-384", "P-521"],
+
+  "keeporigin": "http://localhost:3000",
+  "keeporigin2": "https://fido.demo.thalesgroup.com",
+  "keeporigin3": "https://fido.demo.gemalto.com"
 }

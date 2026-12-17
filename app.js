@@ -4,6 +4,9 @@ const bodyParser = require("body-parser");
 //const cookieParser  = require('cookie-parser');
 const session = require("express-session");
 
+const http = require("http");
+const https = require("https");
+const fs = require("fs");
 const urllib = require("url");
 const path = require("path");
 const crypto = require("crypto");
@@ -20,6 +23,7 @@ const app = express();
 app.engine("pug", require("pug").__express);
 app.set("views", path.join(__dirname, "views"));
 app.set("view engine", "pug");
+app.locals.ecCurves = config.ecCurves || ["P-256", "P-384", "P-521"];
 
 app.use(bodyParser.json());
 
@@ -51,8 +55,21 @@ app.use("/credential", credential);
 app.use(express.static(path.join(__dirname, "static")));
 app.use(express.static(path.join(__dirname, "bower_components")));
 
-const port = config.port || 3000;
-app.listen(port);
-console.log(`Started app on port ${port}`);
+/* ----- HTTP ----- */
+const httpPort = config.httpPort || 80;
+http.createServer(app).listen(httpPort, () => {
+  console.log(`HTTP  listening on port ${httpPort}`);
+});
+
+/* ----- HTTPS (self-signed cert, 30 years) ----- */
+const httpsPort = config.httpsPort || 443;
+const sslDir = path.join(__dirname, "ssl");
+const httpsOptions = {
+  pfx: fs.readFileSync(path.join(sslDir, "server.pfx")),
+  passphrase: "",
+};
+https.createServer(httpsOptions, app).listen(httpsPort, () => {
+  console.log(`HTTPS listening on port ${httpsPort}`);
+});
 
 module.exports = app;
