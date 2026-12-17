@@ -62,6 +62,7 @@ html
             $('#allowCredentials').val(getCookie('ca', 'yes'));
             $('#excludeCredentials').val(getCookie('ce', 'yes'));
             setEcCurveBoxes(getCookie('ecc', '#{ecCurves.join(",")}'));
+            setPqcBoxes(getCookie('pq', '#{pqcAlgs.join(",")}'));
             $('#credProtect').val(getCookie('cp', 'none'));
             $('#minPinLength').val(getCookie('mp', 'no'));
             $('#largeBlob').val(getCookie('lb', 'no'));
@@ -106,6 +107,7 @@ html
                 setCookie('ca',$('#allowCredentials').val(),360);
                 setCookie('ce',$('#excludeCredentials').val(),360);
                 setCookie('ecc', getSelectedEcCurves().join(','), 360);
+                setCookie('pq', getSelectedPqcAlgs().join(','), 360);
                 setCookie('cp', $('#credProtect').val(), 360);
                 setCookie('mp', $('#minPinLength').val(), 360);
                 setCookie('lb', $('#largeBlob').val(), 360);
@@ -125,6 +127,18 @@ html
         // EC curves offered at registration (checkboxes in the options modal)
         function getSelectedEcCurves() {
             return $('.ec-curve:checked').map(function() { return $(this).val(); }).get();
+        }
+
+        // Post-quantum (ML-DSA) algorithms offered at registration
+        function getSelectedPqcAlgs() {
+            return $('.pqc-alg:checked').map(function() { return $(this).val(); }).get();
+        }
+
+        function setPqcBoxes(csv) {
+            var selected = csv ? csv.split(',') : [];
+            $('.pqc-alg').each(function() {
+                $(this).prop('checked', selected.indexOf($(this).val()) >= 0);
+            });
         }
 
         // Attestation formats offered at registration (checkboxes in the options modal)
@@ -259,14 +273,22 @@ html
 
     // Modal
     div(class="modal fade", id="optionModal", tabindex="-1", aria-labelledby="optionModalLabel", data-bs-aria-hidden="false")
-      div(class="modal-dialog")
+      div(class="modal-dialog modal-xl modal-dialog-scrollable modal-dialog-centered")
         div(class="modal-content")
           div(class="modal-header")
             h5(class="modal-title",id="optionModalLabel") Webauthn options
             button(type="button", class="btn-close", data-bs-dismiss="modal", aria-label="Close")   
 
-          div(class="modal-body")          
-              div(class="container mt-0 mb-0")
+          div(class="modal-body")
+              style.
+                /* Wide screens: two columns of option groups; small screens: one column, scrolling modal */
+                @media (min-width: 992px) {
+                  #optionModal .option-groups { column-count: 2; column-gap: 2rem; }
+                  #optionModal .option-groups > fieldset { break-inside: avoid; }
+                }
+                #optionModal fieldset.mb-4 { margin-bottom: 1rem !important; }
+                #optionModal .row { margin-bottom: .25rem; }
+              div(class="container mt-0 mb-0 option-groups")
                 fieldset(class="mb-4")
                   legend(class="h6") User information
                   div(class="row")
@@ -306,6 +328,13 @@ html
                     div(class="form-check")
                       input(class="form-check-input ec-curve" type="checkbox" id="ec-curve-" + curve value=curve checked)
                       label(class="form-check-label" for="ec-curve-" + curve) #{curve}
+
+                fieldset(class="mb-4")
+                  legend(class="h6") Post-quantum keys (ML-DSA, FIPS 204)
+                  each alg in pqcAlgs
+                    div(class="form-check")
+                      input(class="form-check-input pqc-alg" type="checkbox" id="pqc-alg-" + alg value=alg checked)
+                      label(class="form-check-label" for="pqc-alg-" + alg) #{alg}
 
                 fieldset(class="mb-4")
                   legend(class="h6") Security

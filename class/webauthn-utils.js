@@ -42,6 +42,25 @@ for (const name of allowedCurves)
   if (!EC_CURVES[name])
     throw new Error(`Unknown EC curve in config.json: ${name}`);
 
+/**
+ * Post-quantum signature algorithms (ML-DSA, FIPS 204) as registered in the IANA
+ * COSE Algorithms registry (RFC 9964): coseAlg, raw public key length (FIPS 204),
+ * and the last byte of the NIST signature OID 2.16.840.1.101.3.4.3.x
+ * (checked against Node/OpenSSL SPKI output).
+ * COSE key type is AKP (kty 7), public key in label -1 (pub).
+ */
+const PQC_ALGS = {
+  "ML-DSA-44": { coseAlg: -48, pubLen: 1312, oidLast: 0x11 },
+  "ML-DSA-65": { coseAlg: -49, pubLen: 1952, oidLast: 0x12 },
+  "ML-DSA-87": { coseAlg: -50, pubLen: 2592, oidLast: 0x13 },
+};
+
+// PQC algorithms accepted by the server, configured in config.json ("pqcAlgs")
+const allowedPqc = config.pqcAlgs || Object.keys(PQC_ALGS);
+for (const name of allowedPqc)
+  if (!PQC_ALGS[name])
+    throw new Error(`Unknown PQC algorithm in config.json: ${name}`);
+
 // Attestation formats this server can verify (see verifyAuthenticatorAttestationResponse)
 const SUPPORTED_ATTESTATION_FORMATS = ["fido-u2f", "packed"];
 
@@ -73,12 +92,23 @@ let selectAttestationFormats = (requested) => {
  * @param  {Array} requested - curve names from the client (optional)
  * @return {Array}           - curve names
  */
-let selectEcCurves = (requested) => {
-  const list = Array.isArray(requested)
-    ? requested.filter((c) => allowedCurves.includes(c))
+let selectKeyAlgs = (requestedCurves, requestedPqc) => {
+  const ec = Array.isArray(requestedCurves)
+    ? requestedCurves.filter((c) => allowedCurves.includes(c))
     : [];
-  return list.length > 0 ? list : [...allowedCurves];
+  const pq = Array.isArray(requestedPqc)
+    ? requestedPqc.filter((c) => allowedPqc.includes(c))
+    : [];
+  // Fallback to every enabled algorithm only when nothing is selected at all
+  if (ec.length === 0 && pq.length === 0) return [...allowedCurves, ...allowedPqc];
+  return [...ec, ...pq];
 };
+
+/**
+ * COSE alg identifier of a key algorithm name ("P-256" or "ML-DSA-65").
+ */
+let coseAlgOf = (name) =>
+  EC_CURVES[name] ? EC_CURVES[name].alg : PQC_ALGS[name].coseAlg;
 
 /**
  * U2F Presence constant
@@ -94,7 +124,44 @@ let U2F_USER_PRESENTED = 0x01;
  * @return {Boolean}
  */
 let verifySignature = (signature, data, publicKey, hash = "SHA256") => {
+  // ML-DSA signs the message directly (no pre-hash): hash is null
+  if (hash === null) return crypto.verify(null, data, publicKey, signature);
   return crypto.createVerify(hash).update(data).verify(publicKey, signature);
+};
+
+/**
+ * Returns the ML-DSA algorithm name matching a raw public key length, or undefined.
+ * @param  {Number} length
+ * @return {String|undefined}
+ */
+let pqcNameByLength = (length) =>
+  Object.keys(PQC_ALGS).find((name) => PQC_ALGS[name].pubLen === length);
+
+/**
+ * DER TLV encoder (definite lengths up to 65535 bytes).
+ */
+let derTLV = (tag, parts) => {
+  const body = Buffer.concat(parts);
+  const len = body.length;
+  let lenBytes;
+  if (len < 0x80) lenBytes = Buffer.from([len]);
+  else if (len < 0x100) lenBytes = Buffer.from([0x81, len]);
+  else lenBytes = Buffer.from([0x82, len >> 8, len & 0xff]);
+  return Buffer.concat([Buffer.from([tag]), lenBytes, body]);
+};
+
+/**
+ * Encodes a raw ML-DSA public key as SubjectPublicKeyInfo (PEM-ready DER).
+ * AlgorithmIdentifier has no parameters for ML-DSA.
+ */
+let pqcSpki = (name, pub) => {
+  const oid = Buffer.from([
+    0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03,
+    PQC_ALGS[name].oidLast,
+  ]);
+  const algId = derTLV(0x30, [oid]);
+  const bitString = derTLV(0x03, [Buffer.from([0x00]), pub]);
+  return derTLV(0x30, [algId, bitString]);
 };
 
 /**
@@ -104,8 +171,30 @@ let verifySignature = (signature, data, publicKey, hash = "SHA256") => {
  */
 let curveNameFromCose = (COSEPublicKey) => {
   const coseStruct = cbor.decodeAllSync(COSEPublicKey)[0];
+  // AKP (kty 7): identify the ML-DSA variant by COSE alg
+  if (coseStruct.get(1) === 7)
+    return Object.keys(PQC_ALGS).find(
+      (name) => PQC_ALGS[name].coseAlg === coseStruct.get(3)
+    );
   const crv = coseStruct.get(-1);
   return Object.keys(EC_CURVES).find((name) => EC_CURVES[name].coseCrv === crv);
+};
+
+/**
+ * Returns the public key PEM and digest for a stored raw public key
+ * (EC uncompressed point or ML-DSA public key). Digest is null for ML-DSA.
+ * @param  {Buffer} raw
+ * @return {String}
+ */
+let rawPublicKeyToPem = (raw) => {
+  const pqc = pqcNameByLength(raw.length);
+  if (pqc) return formatPEM(pqcSpki(pqc, raw).toString("base64"), "PUBLIC KEY");
+  return ASN1toPEM(raw);
+};
+
+let hashForRawKey = (raw) => {
+  if (pqcNameByLength(raw.length)) return null;
+  return curveFromRawKey(raw).hash;
 };
 
 /**
@@ -130,6 +219,7 @@ let curveFromRawKey = (rawKey) => {
 let hashForCoseAlg = (alg) => {
   const curve = Object.values(EC_CURVES).find((c) => c.alg === alg);
   if (curve) return curve.hash;
+  if (Object.values(PQC_ALGS).some((p) => p.coseAlg === alg)) return null;
   return "SHA256"; // RS256 and anything else
 };
 
@@ -187,9 +277,9 @@ let authenticatorMakeCredential = (userId, username, displayName, body, origin) 
     extensions: extensions,
     challenge: randomBase64URLBuffer(32),
     pubKeyCredParams: [
-      ...selectEcCurves(body.ecCurves).map((name) => ({
+      ...selectKeyAlgs(body.ecCurves, body.pqcAlgs).map((name) => ({
         type: "public-key",
-        alg: EC_CURVES[name].alg, // -7 ES256, -35 ES384, -36 ES512
+        alg: coseAlgOf(name), // -7 ES256, -35 ES384, -36 ES512, -48/-49/-50 ML-DSA
       })),
       {
         type: "public-key",
@@ -291,6 +381,8 @@ let COSEECDHAtoPKCS = (COSEPublicKey) => {
     */
 
   let coseStruct = cbor.decodeAllSync(COSEPublicKey)[0];
+  // AKP (ML-DSA): the raw public key is in label -1
+  if (coseStruct.get(1) === 7) return Buffer.from(coseStruct.get(-1));
   let tag = Buffer.from([0x04]);
   let x = coseStruct.get(-2);
   let y = coseStruct.get(-3);
@@ -397,7 +489,7 @@ let parseMakeCredAuthData = (buffer) => {
 
 let verifyAuthenticatorAttestationResponse = (
   webAuthnResponse,
-  acceptedCurves = allowedCurves
+  acceptedKeyAlgs = [...allowedCurves, ...allowedPqc]
 ) => {
   console.log("verifyAuthenticatorAttestationResponse");
 
@@ -426,7 +518,7 @@ let verifyAuthenticatorAttestationResponse = (
 
   // Reject credentials whose EC curve is not enabled in config.json
   const curveName = curveNameFromCose(attestationObject.authData.COSEPublicKey);
-  if (!acceptedCurves.includes(curveName)) {
+  if (!acceptedKeyAlgs.includes(curveName)) {
     response.message = "Unsupported key curve [" + curveName + "]";
     return response;
   }
@@ -438,6 +530,15 @@ let verifyAuthenticatorAttestationResponse = (
     attestationObject.attStmt.x5c !== undefined
   )
     response = packedAttestation(
+      attestationObject,
+      clientDataHash,
+      authDataBuffer
+    );
+  else if (
+    attestationObject.fmt === "packed" &&
+    attestationObject.attStmt.x5c === undefined
+  )
+    response = packedSelfAttestation(
       attestationObject,
       clientDataHash,
       authDataBuffer
@@ -492,7 +593,7 @@ let verifyAuthenticatorAttestationResponse = (
     // Prepare "attStmt"
     attestationLog.attStmt.sig =
       attestationObject.attStmt.sig.toString("base64");
-    attestationObject.attStmt.x5c.forEach((x5c) =>
+    (attestationObject.attStmt.x5c || []).forEach((x5c) =>
       attestationLog.attStmt.x5c.push(x5c.toString("base64"))
     );
 
@@ -729,6 +830,58 @@ let packedAttestation = (attestationObject, clientDataHash, authDataBuffer) => {
   };
 };
 
+/**
+ * Validate packed self attestation (no x5c): the signature is made with the
+ * credential private key, so it is verified with the credential public key.
+ * The attStmt alg must equal the alg of the credential key. Works for EC and ML-DSA.
+ * @param  {Object} attestationObject - parsed attestation object
+ * @param  {Buffer} clientDataHash    - SHA-256 of clientDataJSON
+ * @param  {Buffer} authDataBuffer    - raw authenticatorData
+ * @return {Object}
+ */
+let packedSelfAttestation = (attestationObject, clientDataHash, authDataBuffer) => {
+  const coseKey = attestationObject.authData.COSEPublicKey;
+  const keyAlg = cbor.decodeAllSync(coseKey)[0].get(3);
+  const publicKey = COSEECDHAtoPKCS(coseKey);
+  const PEM = rawPublicKeyToPem(publicKey);
+  const signature = attestationObject.attStmt.sig;
+  const signatureBase = Buffer.concat([authDataBuffer, clientDataHash]);
+
+  const signatureLog = {
+    data: base64url.encode(signatureBase),
+    PEMCertificate: PEM,
+    signature: base64url.encode(signature),
+  };
+
+  if (attestationObject.attStmt.alg !== keyAlg)
+    return {
+      verified: false,
+      message: "Self attestation alg does not match the credential key",
+      signatureLog: signatureLog,
+    };
+
+  if (!verifySignature(signature, signatureBase, PEM, hashForCoseAlg(keyAlg)))
+    return { verified: false, message: "invalid Signature", signatureLog: signatureLog };
+
+  const aaguid = convertAAGUID(attestationObject.authData.aaguid);
+  const authrInfo = {
+    fmt: attestationObject.fmt,
+    aaguid: aaguid,
+    publicKey: base64url.encode(publicKey),
+    counter: attestationObject.authData.counter,
+    credID: base64url.encode(attestationObject.authData.credID),
+    cert: "",
+  };
+
+  return {
+    verified: true,
+    authrInfo: authrInfo,
+    message: "OK",
+    attestationObject: attestationObject,
+    signatureLog: signatureLog,
+  };
+};
+
 let convertAAGUID = (byteArray) => {
   if (byteArray.length == 18) byteArray = byteArray.slice(2);
   let aaguid = byteArray.toString("hex").toLowerCase();
@@ -880,7 +1033,7 @@ let buildRegistrationInfo = (webAuthnResponse, attestationObject) => {
     : null;
   return {
     attestationFormat: attestationObject.fmt,
-    curve: curveNameFromCose(authData.COSEPublicKey),
+    keyAlgorithm: curveNameFromCose(authData.COSEPublicKey),
     flags: describeFlags(authData.flags),
     clientExtensionResults: toJsonSafe(
       webAuthnResponse.clientExtensionResults || {}
@@ -947,8 +1100,7 @@ let verifyAuthenticatorAssertionResponse = (
     throw new Error("User was NOT presented durring authentication!");
 
   let rawPublicKey = base64url.toBuffer(authr.publicKey);
-  let curve = curveFromRawKey(rawPublicKey);
-  let publicKey = ASN1toPEM(rawPublicKey);
+  let publicKey = rawPublicKeyToPem(rawPublicKey);
   let signature = base64url.toBuffer(webAuthnResponse.response.signature);
   let signatureBase = Buffer.concat([
     authrDataStruct.rpIdHash,
@@ -961,7 +1113,7 @@ let verifyAuthenticatorAssertionResponse = (
     signature,
     signatureBase,
     publicKey,
-    curve.hash
+    hashForRawKey(rawPublicKey)
   );
   if (!response.verified) response.message = "Invalid Signature";
 
@@ -976,7 +1128,7 @@ let verifyAuthenticatorAssertionResponse = (
 };
 
 module.exports = {
-  selectEcCurves,
+  selectKeyAlgs,
   selectAttestationFormats,
   buildRegistrationInfo,
   SUPPORTED_ATTESTATION_FORMATS,

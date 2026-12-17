@@ -4,6 +4,7 @@
   "httpOrigin": "http://localhost:3000",
   "httpsOrigin": "https://localhost",
   "ecCurves": ["P-256", "P-384", "P-521"],
+  "pqcAlgs": ["ML-DSA-44", "ML-DSA-65", "ML-DSA-87"],
 
   "keeporigin": "http://localhost:3000",
   "keeporigin2": "https://fido.demo.thalesgroup.com",

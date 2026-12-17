@@ -8,6 +8,7 @@ function makeCredential() {
   let useExtensionCredProps = $("#useExtensionCredProps").val();
   let excludeCredentials = $("#excludeCredentials").val();
   let ecCurves = getSelectedEcCurves();
+  let pqcAlgs = getSelectedPqcAlgs();
   let credProtect = $("#credProtect").val();
   let minPinLength = $("#minPinLength").val();
   let largeBlob = $("#largeBlob").val();
@@ -25,6 +26,7 @@ function makeCredential() {
     useExtensionCredProps,
     excludeCredentials,
     ecCurves,
+    pqcAlgs,
     credProtect,
     minPinLength,
     largeBlob,

@@ -262,6 +262,45 @@ a {
 	background-color: #183a5b;
 	border: 0.1rem solid #183a5b;
 }
+
+/* Buttons: compact size, brand colours */
+.btn {
+	font-size: 16px;
+	padding: 0.45rem 1.1rem;
+	border-radius: 6px;
+	line-height: 1.4;
+}
+
+.btn-lg {
+	font-size: 16px;
+	padding: 0.45rem 1.1rem;
+	border-radius: 6px;
+}
+
+.btn-primary {
+	background: linear-gradient(135deg, #21296f 0%, #2f97ae 100%);
+	border: 0;
+	font-weight: 500;
+}
+
+.btn-primary:hover,
+.btn-primary:focus {
+	background: linear-gradient(135deg, #21296f 0%, #2f97ae 100%);
+	filter: brightness(1.08);
+}
+
+.btn-secondary {
+	background: #eef2f6;
+	border: 1px solid #dde3ea;
+	color: #1a2856;
+	font-weight: 500;
+}
+
+.btn-secondary:hover {
+	background: #e2e8ef;
+	color: #1a2856;
+}
+
 .b-right {
 	border-right: 4px solid #5dbfd4;
 }

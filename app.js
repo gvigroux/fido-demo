@@ -24,6 +24,7 @@ app.engine("pug", require("pug").__express);
 app.set("views", path.join(__dirname, "views"));
 app.set("view engine", "pug");
 app.locals.ecCurves = config.ecCurves || ["P-256", "P-384", "P-521"];
+app.locals.pqcAlgs = config.pqcAlgs || ["ML-DSA-44", "ML-DSA-65", "ML-DSA-87"];
 
 app.use(bodyParser.json());
 

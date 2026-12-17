@@ -53,7 +53,10 @@ router.post("/getMakeCredentialsChallenge", (request, response) => {
     expectedOrigin(request)
   );
   request.session.challenge = challengeMakeCred.challenge;
-  request.session.register.ecCurves = utils.selectEcCurves(request.body.ecCurves);
+  request.session.register.keyAlgs = utils.selectKeyAlgs(
+    request.body.ecCurves,
+    request.body.pqcAlgs
+  );
   request.session.register.credentials_create_parameters = challengeMakeCred;
   response.json(challengeMakeCred);
 });
@@ -90,7 +93,7 @@ router.post("/verifyAttestation", (request, response) => {
 
   let result = utils.verifyAuthenticatorAttestationResponse(
     request.body,
-    request.session.register.ecCurves
+    request.session.register.keyAlgs
   );
 
   request.session.register.signatureDetails = result.signatureLog;
