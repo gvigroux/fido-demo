@@ -16,6 +16,7 @@ const webuathnauth = require("./routes/webauthn.js");
 const credential = require("./routes/credential.js");
 const admin = require("./routes/admin.js");
 const mds = require("./routes/mds.js");
+const pinRules = require("./routes/pin-rules.js");
 
 const app = express();
 
@@ -25,6 +26,9 @@ app.set("views", path.join(__dirname, "views"));
 app.set("view engine", "pug");
 app.locals.ecCurves = config.ecCurves || ["P-256", "P-384", "P-521"];
 app.locals.pqcAlgs = config.pqcAlgs || ["ML-DSA-44", "ML-DSA-65", "ML-DSA-87"];
+
+// Public PIN rules page: mounted before the session so that it sets no cookie
+app.use("/pin-rules", pinRules);
 
 app.use(bodyParser.json());
 

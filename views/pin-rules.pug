@@ -1,0 +1,83 @@
+extends pin-layout
+block content
+
+  main(class="pin-rules")
+
+    h1 #{S.page.title}
+    p(class="pin-subtitle") #{S.page.subtitle}
+
+    if mode == 'builder'
+      section(aria-labelledby="builder-title")
+        h2(id="builder-title") #{S.page.builderTitle}
+        p #{S.page.builderIntro}
+        form(method="get", action="/pin-rules", class="pin-form")
+          label(for="p") #{S.page.builderC4}
+          input(type="text", id="p", name="p", maxlength="64", autocomplete="off", spellcheck="false")
+          label(for="d") #{S.page.builderDeny}
+          input(type="text", id="d", name="d", maxlength="32", autocomplete="off", spellcheck="false")
+          label(class="pin-check")
+            input(type="checkbox", name="tech", value="1")
+            |  #{S.page.builderTech}
+          button(type="submit") #{S.page.builderButton}
+
+    else if mode == 'error'
+      section(class="pin-alert pin-error", role="alert")
+        h2 #{S.page.errorTitle}
+        ul
+          each message in errors
+            li #{message}
+        p #{S.page.errorHelp}
+
+    else
+      each rule in rules
+        if rule.kind == 'warning'
+          section(class="pin-alert pin-warning", role="note")
+            h2
+              span(class="pin-warning-label") #{S.page.warningLabel}
+              |  - #{rule.title}
+            p #{rule.text}
+        else
+          section(class="pin-card")
+            h2 #{rule.title}
+            p #{rule.text}
+            if rule.example
+              p(class="pin-example")
+                | #{S.page.exampleLabel} 
+                code #{rule.example}
+            if rule.list
+              details
+                summary #{rule.listSummary}
+                ul(class="pin-deny-list")
+                  each entry in rule.list
+                    li
+                      code #{entry}
+
+      p(class="pin-footer") #{S.page.footer}
+
+      if tech
+        details(class="pin-tech")
+          summary #{S.page.technicalTitle}
+          div(class="pin-table-wrap")
+            table
+              thead
+                tr
+                  th(scope="col") #{S.page.techColByte}
+                  th(scope="col") #{S.page.techColField}
+                  th(scope="col") #{S.page.techColHex}
+                  th(scope="col") #{S.page.techColMeaning}
+              tbody
+                each row in tech
+                  tr
+                    th(scope="row") #{row.byte}
+                    td #{row.name}
+                    td
+                      code #{row.hex}
+                    td #{row.meaning}
+          dl
+            dt #{S.page.techC4}
+            dd
+              code #{policy.c4}
+            dt #{S.page.techVersion}
+            dd #{policy.version}
+            dt #{S.page.techDenyId}
+            dd #{policy.denyId || S.page.none}

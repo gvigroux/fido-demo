@@ -1,6 +1,6 @@
 # AGENTS.md — fido-demo
 
-FIDO2/WebAuthn demo server (Node.js + Express). Single-package repo, no build step, no tests, no CI.
+FIDO2/WebAuthn demo server (Node.js + Express). Single-package repo, no build step, one test script, no CI.
 
 ## Commands
 
@@ -10,7 +10,7 @@ node app.js                        # start server on HTTP:80 and HTTPS:443
 ./node_modules/.bin/bower install  # restore bower_components/ if missing (gitignored)
 ```
 
-No `npm start`, no `npm test`, no lint, no format, no typecheck scripts exist.
+`npm test` (= `node test/pin-policy.test.js`) runs the PIN-policy tests. No `npm start`, no lint, no format, no typecheck scripts exist.
 
 Ports 80 and 443 require elevated privileges on Linux/macOS. On Windows, run as Administrator if binding fails.
 
@@ -39,8 +39,8 @@ Ports 80 and 443 require elevated privileges on Linux/macOS. On Windows, run as 
 | Layer | Location |
 |-------|----------|
 | Entry point | `app.js` |
-| Route handlers | `routes/` (admin, credential, default, mds, webauthn) |
-| Business logic | `class/` (database.js, user.js, webauthn-utils.js) |
+| Route handlers | `routes/` (admin, credential, default, mds, pin-rules, webauthn) |
+| Business logic | `class/` (database.js, user.js, webauthn-utils.js, pin-policy.js) |
 | Views | `views/` (Pug templates) |
 | Static assets | `static/` (CSS, JS, images, MDS blob) |
 | Flat-file DB | `database/` (lowdb v1, JSON files, **gitignored**) |
@@ -85,3 +85,12 @@ GET /admin/users    # return user count
 GET /admin/devices  # return device catalog as JSON
 GET /mds/get        # return decoded FIDO MDS JWT payload
 ```
+
+## PIN rules page (/pin-rules)
+
+Public page (no login) that explains the PIN policy of a Thales security key; it is the target of the CTAP `pinComplexityPolicyURL`. Format: `/pin-rules?v=1&p=<C4 hex, 0-11 bytes>[&d=<deny list id>]`. No parameter at all shows a link builder (plain GET form). The page is end-user facing and shows no technical detail by default; adding `&tech=1` appends a collapsible "Technical details" section (C4 fields, normalised C4, version, deny list id). The link builder has a checkbox for it.
+
+- `class/pin-policy.js`: pure module (no Express, no I/O). `decode(query) -> {policy, errors, builder, tech}`, `describe(policy) -> [rules]`, `technicalRows(policy)`. All user-facing text is in `STRINGS`; the deny list registry is `DENY_LISTS` (edit it to add lists). Versions are dispatched through the `VERSIONS` table (add `2` for a future layout).
+- `routes/pin-rules.js` renders `views/pin-rules.pug` (HTTP 400 when there are errors). No client-side JS; collapsibles are `<details>`. Everything goes through Pug escaping and error messages never echo the query.
+- Validation errors are all listed; no partial rules are ever shown. The "required class must be allowed" check is applied only when the complexity bit (01h) is on.
+- Tests: `npm test` (acceptance table, injection and rendering checks). Layout: standalone `views/pin-layout.pug` (no navbar, no Bootstrap, no scripts) and `static/css/pin-rules.css`; the route is mounted before the session middleware (no cookie).

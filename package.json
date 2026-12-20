@@ -3,6 +3,9 @@
   "version": "0.0.2",
   "description": "",
   "main": "app.js",
+  "scripts": {
+    "test": "node test/pin-policy.test.js"
+  },
   "dependencies": {
     "@fidm/x509": "^1.2.1",
     "base64url": "^3.0.1",
